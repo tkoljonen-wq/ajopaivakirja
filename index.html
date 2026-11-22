@@ -48,7 +48,7 @@
   .card { background: var(--card); border-radius: var(--radius); padding: 16px; margin: 12px 0; }
   label.lbl { display: block; font-size: 14px; color: var(--muted); margin: 10px 0 6px; }
   .row { display: flex; gap: 8px; align-items: stretch; }
-  input[type=text], select, textarea {
+  input[type=text], input[type=search], input[type=date], select, textarea {
     width: 100%; font: inherit; color: var(--text); background: var(--bg);
     border: 1px solid var(--line); border-radius: 10px; padding: 12px; min-height: 48px;
   }
@@ -98,6 +98,13 @@
   .c-gap { background: #4b6380; }
   .seg { display: flex; gap: 8px; }
   .seg button { flex: 1; border: 2px solid transparent; }
+  .seg button[aria-pressed=true] { border-color: var(--accent); }
+  .search .seg { gap: 6px; }
+  .search .seg button { font-size: 15px; padding: 0 4px; min-height: 42px; white-space: nowrap; }
+  .search .seg button, .search .chips button { background: var(--card); }
+  .search .seg button[aria-pressed=true][data-v=Pia] { background: rgba(244,114,182,.18); }
+  .search .seg button[aria-pressed=true][data-v=Timppa] { background: rgba(52,211,153,.18); }
+  .search button.ghost { background: transparent; }
   .seg button[aria-pressed=true][data-v=Pia] { border-color: var(--pia); background: rgba(244,114,182,.18); }
   .seg button[aria-pressed=true][data-v=Timppa] { border-color: var(--timppa); background: rgba(52,211,153,.18); }
   .seg button[aria-pressed=true][data-v=""] { border-color: var(--muted); }
@@ -132,6 +139,16 @@
   .listhead h2 { margin: 0; }
   .empty { color: var(--muted); font-size: 15px; padding: 8px 0; }
   .more { width: 100%; margin-top: 8px; }
+  /* Ajohistorian haku */
+  .search { background: var(--card2); border-radius: 12px; padding: 4px 12px 12px; margin: 8px 0 10px; }
+  .search input { background: var(--card); }
+  input[type=date] { color-scheme: dark; min-width: 0; }
+  .daterow { margin-top: 8px; align-items: center; }
+  .daterow input { flex: 1; }
+  .daterow .dash { color: var(--muted); }
+  #searchBtn[aria-expanded=true], #searchBtn.active { background: var(--accent); color: #fff; }
+  #searchSum { margin: 4px 0 8px; color: var(--text); }
+  #searchSum b { font-variant-numeric: tabular-nums; }
   details summary { cursor: pointer; color: var(--muted); font-weight: 600; min-height: 32px; }
   .presets { list-style: none; padding: 0; margin: 8px 0 0; }
   .presets li { display: flex; justify-content: space-between; align-items: center; padding: 6px 0; border-top: 1px solid var(--line); }
@@ -319,8 +336,47 @@
   <section class="card">
     <div class="listhead">
       <h2>Ajot</h2>
-      <button class="small" id="addManualBtn">+ Lisää käsin</button>
+      <div class="hdrbtns">
+        <button class="small" id="searchBtn" aria-expanded="false">🔍 Hae</button>
+        <button class="small" id="addManualBtn">+ Lisää käsin</button>
+      </div>
     </div>
+    <div id="searchPanel" class="search" hidden>
+      <label class="lbl" for="fNote">Selite sisältää</label>
+      <input type="search" id="fNote" list="fNoteList" autocomplete="off" placeholder="esim. ruokakauppa">
+      <datalist id="fNoteList"></datalist>
+      <label class="lbl">Päivämäärä</label>
+      <div class="seg" id="fDateMode">
+        <button data-v="" aria-pressed="true">Kaikki</button>
+        <button data-v="day" aria-pressed="false">Päivä</button>
+        <button data-v="range" aria-pressed="false">Väli</button>
+      </div>
+      <div class="row daterow" id="fDayRow" hidden>
+        <input type="date" id="fDay" aria-label="Päivä">
+      </div>
+      <div class="row daterow" id="fRangeRow" hidden>
+        <input type="date" id="fFrom" aria-label="Alkaen">
+        <span class="dash">–</span>
+        <input type="date" id="fTo" aria-label="Asti">
+      </div>
+      <div class="chips" id="fQuick" hidden>
+        <button type="button" data-q="week">Tämä viikko</button>
+        <button type="button" data-q="month">Tämä kuu</button>
+        <button type="button" data-q="prevmonth">Edellinen kuu</button>
+        <button type="button" data-q="year">Tämä vuosi</button>
+      </div>
+      <label class="lbl">Kuljettaja</label>
+      <div class="seg" id="fDriver">
+        <button data-v="" aria-pressed="true">Kaikki</button>
+        <button data-v="Pia" aria-pressed="false">Pia</button>
+        <button data-v="Timppa" aria-pressed="false">Timppa</button>
+        <button data-v="-" aria-pressed="false">Ei merk.</button>
+      </div>
+      <div class="btnrow">
+        <button class="small ghost" id="fClear">✕ Tyhjennä haku</button>
+      </div>
+    </div>
+    <div class="hint" id="searchSum" hidden></div>
     <ul class="list" id="tripList"></ul>
     <button class="more small" id="moreBtn" hidden>Näytä lisää</button>
   </section>
@@ -1240,12 +1296,126 @@
   $('tabMain').addEventListener('click', () => showTab(false));
   $('tabStats').addEventListener('click', () => { renderStats(); showTab(true); });
 
+  // ---------- Ajohistorian haku ----------
+  // Suodattimet: selite (sisältää, kirjainkoko ei merkitse), päivä tai väli (ajon alkupäivä,
+  // paikallista aikaa) ja kuljettaja. Tila on vain muistissa, ei tallenneta.
+  const flt = { note: '', mode: '', day: '', from: '', to: '', driver: '' };
+  const dayOf = (t) => { const ts = t.startedAt || t.endedAt; return ts ? ymd(ts) : ''; };
+  function filterActive() {
+    return !!(flt.note.trim() || flt.driver || (flt.mode === 'day' && flt.day) || (flt.mode === 'range' && (flt.from || flt.to)));
+  }
+  function tripMatches(t) {
+    const q = flt.note.trim().toLocaleLowerCase('fi');
+    if (q && !t.note.toLocaleLowerCase('fi').includes(q)) return false;
+    if (flt.driver === '-' ? !!t.driver : flt.driver && t.driver !== flt.driver) return false;
+    if (flt.mode === 'day' && flt.day) { if (dayOf(t) !== flt.day) return false; }
+    if (flt.mode === 'range' && (flt.from || flt.to)) {
+      const d = dayOf(t);
+      if (!d) return false;
+      // Käännetty väli (loppu ennen alkua) tulkitaan oikein päin
+      const a = flt.from && flt.to && flt.from > flt.to ? flt.to : flt.from;
+      const b = flt.from && flt.to && flt.from > flt.to ? flt.from : flt.to;
+      if (a && d < a) return false;
+      if (b && d > b) return false;
+    }
+    return true;
+  }
+  function fmtYmd(s) { const p = s.split('-'); return (+p[2]) + '.' + (+p[1]) + '.' + p[0]; }
+  function searchSummary(list) {
+    const box = $('searchSum');
+    if (!filterActive()) { box.hidden = true; return; }
+    const done = list.filter((t) => t.end != null);
+    const km = done.reduce((s, t) => s + (t.end - t.start), 0);
+    const pia = done.filter((t) => t.driver === 'Pia').reduce((s, t) => s + (t.end - t.start), 0);
+    const parts = [];
+    if (flt.note.trim()) parts.push('selite "' + flt.note.trim() + '"');
+    if (flt.mode === 'day' && flt.day) parts.push(fmtYmd(flt.day));
+    if (flt.mode === 'range' && (flt.from || flt.to)) {
+      const [a, b] = flt.from && flt.to && flt.from > flt.to ? [flt.to, flt.from] : [flt.from, flt.to];
+      parts.push((a ? fmtYmd(a) : '…') + '–' + (b ? fmtYmd(b) : '…'));
+    }
+    if (flt.driver) parts.push(flt.driver === '-' ? 'kuljettaja ei merkitty' : flt.driver);
+    box.innerHTML = '';
+    const b = document.createElement('b');
+    b.textContent = list.length + (list.length === 1 ? ' ajo' : ' ajoa') + ', ' + fmt(km) + ' km';
+    box.appendChild(b);
+    if (km > 0 && flt.driver !== 'Pia' && flt.driver !== 'Timppa' && flt.driver !== '-') {
+      box.appendChild(document.createTextNode(' (Pia ' + fmt(pia) + ' km, ' + Math.round(pia / km * 100) + ' %)'));
+    }
+    box.appendChild(document.createTextNode(' · ' + parts.join(', ')));
+    box.hidden = false;
+  }
+  function updateSearchUi() {
+    const n = [flt.note.trim(), flt.driver, (flt.mode === 'day' && flt.day) || (flt.mode === 'range' && (flt.from || flt.to))].filter(Boolean).length;
+    $('searchBtn').textContent = n ? '🔍 Hae (' + n + ')' : '🔍 Hae';
+    $('searchBtn').classList.toggle('active', n > 0);
+    $('fDayRow').hidden = flt.mode !== 'day';
+    $('fRangeRow').hidden = flt.mode !== 'range';
+    $('fQuick').hidden = flt.mode !== 'range';
+  }
+  function onFilterChange() { listLimit = 30; updateSearchUi(); renderList(); }
+  // Selite-ehdotukset: ajojen erilaiset selitteet, yleisimmät ensin
+  function refreshNoteList() {
+    const cnt = new Map();
+    db.trips.forEach((t) => { const n = t.note.trim(); if (n) cnt.set(n, (cnt.get(n) || 0) + 1); });
+    const dl = $('fNoteList');
+    dl.innerHTML = '';
+    [...cnt.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'fi')).slice(0, 50).forEach(([n]) => {
+      const o = document.createElement('option');
+      o.value = n;
+      dl.appendChild(o);
+    });
+  }
+  $('searchBtn').addEventListener('click', () => {
+    const open = $('searchPanel').hidden;
+    $('searchPanel').hidden = !open;
+    $('searchBtn').setAttribute('aria-expanded', String(open));
+    if (open) { refreshNoteList(); $('fNote').focus(); }
+  });
+  $('fNote').addEventListener('input', () => { flt.note = $('fNote').value; onFilterChange(); });
+  $('fDay').addEventListener('change', () => { flt.day = $('fDay').value; onFilterChange(); });
+  $('fFrom').addEventListener('change', () => { flt.from = $('fFrom').value; onFilterChange(); });
+  $('fTo').addEventListener('change', () => { flt.to = $('fTo').value; onFilterChange(); });
+  $('fDateMode').querySelectorAll('button').forEach((b) => b.addEventListener('click', () => {
+    setSeg($('fDateMode'), b.dataset.v);
+    flt.mode = b.dataset.v;
+    if (flt.mode === 'day' && !flt.day) { flt.day = ymd(Date.now()); $('fDay').value = flt.day; }
+    onFilterChange();
+  }));
+  $('fDriver').querySelectorAll('button').forEach((b) => b.addEventListener('click', () => {
+    setSeg($('fDriver'), b.dataset.v);
+    flt.driver = b.dataset.v;
+    onFilterChange();
+  }));
+  // Pikavalinnat päivämäärävälille
+  $('fQuick').querySelectorAll('button').forEach((b) => b.addEventListener('click', () => {
+    const now = new Date();
+    let a, e = new Date(now);
+    if (b.dataset.q === 'week') { a = new Date(now); a.setDate(now.getDate() - ((now.getDay() + 6) % 7)); }
+    else if (b.dataset.q === 'month') a = new Date(now.getFullYear(), now.getMonth(), 1);
+    else if (b.dataset.q === 'prevmonth') { a = new Date(now.getFullYear(), now.getMonth() - 1, 1); e = new Date(now.getFullYear(), now.getMonth(), 0); }
+    else a = new Date(now.getFullYear(), 0, 1);
+    flt.from = ymd(a.getTime()); flt.to = ymd(e.getTime());
+    $('fFrom').value = flt.from; $('fTo').value = flt.to;
+    onFilterChange();
+  }));
+  $('fClear').addEventListener('click', () => {
+    Object.assign(flt, { note: '', mode: '', day: '', from: '', to: '', driver: '' });
+    ['fNote', 'fDay', 'fFrom', 'fTo'].forEach((id) => { $(id).value = ''; });
+    setSeg($('fDateMode'), ''); setSeg($('fDriver'), '');
+    onFilterChange();
+  });
+
   function renderList() {
     const ul = $('tripList');
     ul.innerHTML = '';
-    const sorted = db.trips.slice().sort((a, b) => (b.start - a.start) || ((b.startedAt || 0) - (a.startedAt || 0)));
-    if (!sorted.length) {
+    const all = db.trips.slice().sort((a, b) => (b.start - a.start) || ((b.startedAt || 0) - (a.startedAt || 0)));
+    const sorted = filterActive() ? all.filter(tripMatches) : all;
+    searchSummary(sorted);
+    if (!all.length) {
       ul.innerHTML = '<li class="empty" style="cursor:default">Ei vielä ajoja. Aloita syöttämällä mittarilukema.</li>';
+    } else if (!sorted.length) {
+      ul.innerHTML = '<li class="empty" style="cursor:default">Ei hakua vastaavia ajoja.</li>';
     }
     sorted.slice(0, listLimit).forEach((t) => {
       const li = document.createElement('li');
