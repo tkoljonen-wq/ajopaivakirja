@@ -146,6 +146,8 @@
   .daterow { margin-top: 8px; align-items: center; }
   .daterow input { flex: 1; }
   .daterow .dash { color: var(--muted); }
+  .periodseg { gap: 6px; }
+  .periodseg button { font-size: 15px; padding: 0 4px; min-height: 42px; white-space: nowrap; }
   #searchBtn[aria-expanded=true], #searchBtn.active { background: var(--accent); color: #fff; }
   #searchSum { margin: 4px 0 8px; color: var(--text); }
   #searchSum b { font-variant-numeric: tabular-nums; }
@@ -236,6 +238,23 @@
 <main>
   <!-- Tilastot -->
   <div id="viewStats" hidden>
+    <section class="card">
+      <h2>Aikaväli</h2>
+      <div class="seg periodseg" id="pMode">
+        <button data-v="" aria-pressed="true">Kaikki</button>
+        <button data-v="w" aria-pressed="false">1 vko</button>
+        <button data-v="m" aria-pressed="false">1 kk</button>
+        <button data-v="y" aria-pressed="false">12 kk</button>
+        <button data-v="range" aria-pressed="false">Väli</button>
+      </div>
+      <div class="row daterow" id="pRangeRow" hidden>
+        <input type="date" id="pFrom" aria-label="Alkaen">
+        <span class="dash">–</span>
+        <input type="date" id="pTo" aria-label="Asti">
+      </div>
+      <div class="hint" id="pInfo"></div>
+    </section>
+
     <section class="card">
       <h2>Keskimäärin päivässä</h2>
       <div class="tiles" id="avgTiles"></div>
@@ -1098,28 +1117,93 @@
     renderStats();
   }
 
+  // ---------- Tilastojen aikaväli ----------
+  const PERIOD_KEY = 'ajopaivakirja:statsPeriod';
+  const period = (() => {
+    try { const p = JSON.parse(localStorage.getItem(PERIOD_KEY)); if (p && typeof p === 'object') return { mode: String(p.mode || ''), from: String(p.from || ''), to: String(p.to || '') }; } catch (e) {}
+    return { mode: '', from: '', to: '' };
+  })();
+  const parseYmd = (s) => { const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s || ''); return m ? new Date(+m[1], +m[2] - 1, +m[3]) : null; };
+  const fmtD = (d) => d.getDate() + '.' + (d.getMonth() + 1) + '.' + d.getFullYear();
+  // Valittu jakso kalenteripäivinä { a, b } (molemmat mukana), tai null = kaikki
+  function periodRange() {
+    const t = dayStart(Date.now());
+    const y = t.getFullYear(), mo = t.getMonth(), d = t.getDate();
+    if (period.mode === 'w') return { a: new Date(y, mo, d - 6), b: t };
+    if (period.mode === 'm') return { a: new Date(y, mo - 1, d + 1), b: t };
+    if (period.mode === 'y') return { a: new Date(y - 1, mo, d + 1), b: t };
+    if (period.mode === 'range') {
+      let a = parseYmd(period.from) || new Date(1970, 0, 1), b = parseYmd(period.to) || t;
+      if (a > b) [a, b] = [b, a];
+      return { a, b };
+    }
+    return null;
+  }
+  // Ajon aikaikkunan päivät (sama jako kuin päivätilastoissa)
+  function spanDays(fromTs, toTs) {
+    const a = fromTs || toTs, b = toTs || fromTs;
+    if (!a) return [];
+    const list = [];
+    for (let d = dayStart(Math.min(a, b)), end = dayStart(Math.max(a, b)); d <= end; d = nextDay(d)) list.push(d);
+    return list;
+  }
+  // Osuus ajosta, joka osuu jaksolle (km jaettu tasan päiville)
+  function inPeriod(fromTs, toTs, R) {
+    if (!R) return 1;
+    const list = spanDays(fromTs, toTs);
+    if (!list.length) return 0;
+    return list.filter((d) => d >= R.a && d <= R.b).length / list.length;
+  }
+  function savePeriod() { try { localStorage.setItem(PERIOD_KEY, JSON.stringify(period)); } catch (e) {} }
+  function updatePeriodUi() {
+    setSeg($('pMode'), period.mode);
+    $('pRangeRow').hidden = period.mode !== 'range';
+    $('pFrom').value = period.from; $('pTo').value = period.to;
+    const R = periodRange();
+    $('pInfo').textContent = R ? fmtD(R.a) + ' – ' + fmtD(R.b) : 'Kaikki tallennetut ajot.';
+    if (period.mode === 'range' && !period.from) $('pInfo').textContent = 'Valitse alku- ja loppupäivä.' + (period.to ? ' Nyt: – ' + fmtD(R.b) : '');
+  }
+  $('pMode').querySelectorAll('button').forEach((b) => b.addEventListener('click', () => {
+    period.mode = b.dataset.v;
+    if (period.mode === 'range' && !period.from && !period.to) {
+      const t = new Date();
+      period.from = ymd(new Date(t.getFullYear(), t.getMonth(), 1).getTime());
+      period.to = ymd(t.getTime());
+    }
+    savePeriod(); updatePeriodUi(); renderStats();
+  }));
+  $('pFrom').addEventListener('change', () => { period.from = $('pFrom').value; savePeriod(); updatePeriodUi(); renderStats(); });
+  $('pTo').addEventListener('change', () => { period.to = $('pTo').value; savePeriod(); updatePeriodUi(); renderStats(); });
+
   // ---------- Tilastot ----------
   function renderStats() {
-    const s = stats();
-    const total = s.total;
+    updatePeriodUi();
+    const R = periodRange();
     const presetKey = (x) => x.trim().toLocaleLowerCase('fi');
     const groups = new Map(db.presets.map((p) => [presetKey(p), { name: p, km: 0, n: 0 }]));
     const other = { name: 'Muut ajot', km: 0, n: 0 };
     let recorded = 0;
     db.trips.forEach((t) => {
       if (t.end == null) return;
-      const km = t.end - t.start;
+      const f = inPeriod(t.startedAt, t.endedAt, R);
+      if (!(f > 0)) return;
+      const km = (t.end - t.start) * f;
       recorded += km;
       const g = (t.note && groups.get(presetKey(t.note))) || other;
       g.km += km; g.n++;
     });
     const rows = [...groups.values()].sort((a, b) => b.km - a.km || a.name.localeCompare(b.name, 'fi'));
+    // Kokonaisajo: koko ajalta mittarista, jaksolle tallennetut + kirjaamattomat välit
+    const total = R
+      ? recorded + gaps().reduce((s, g) => s + (g.end - g.start) * inPeriod(g.from, g.to, R), 0)
+      : stats().total;
 
     const box = $('statsList');
     box.innerHTML = '';
-    $('statsBase').textContent = total > 0
-      ? 'Prosentit kokonaisajosta ' + fmt(total) + ' km (mittarin ensimmäinen ja viimeinen lukema).'
-      : 'Ei vielä tarpeeksi lukemia tilastoihin.';
+    $('statsBase').textContent = !(total > 0)
+      ? (R ? 'Ei ajoja valitulla jaksolla.' : 'Ei vielä tarpeeksi lukemia tilastoihin.')
+      : R ? 'Prosentit jakson ajosta ' + fmt(Math.round(total)) + ' km (tallennetut ajot + kirjaamattomat välit).'
+        : 'Prosentit kokonaisajosta ' + fmt(total) + ' km (mittarin ensimmäinen ja viimeinen lukema).';
 
     const pctText = (km) => (total > 0 ? (km / total * 100).toLocaleString('fi-FI', { maximumFractionDigits: 1 }) + ' %' : '–');
     function addRow(g, cls, sub) {
@@ -1128,7 +1212,7 @@
       div.innerHTML = '<div class="top"><div class="name"></div><div class="val"><b></b><span></span></div></div>' +
         '<div class="sub"></div><div class="bar"><div></div></div>';
       div.querySelector('.name').textContent = g.name;
-      div.querySelector('.val b').textContent = fmt(g.km) + ' km';
+      div.querySelector('.val b').textContent = fmt(Math.round(g.km)) + ' km';
       div.querySelector('.val span').textContent = pctText(g.km);
       div.querySelector('.sub').textContent = sub;
       div.querySelector('.bar > div').style.width = total > 0 ? Math.min(100, g.km / total * 100) + '%' : '0';
@@ -1138,7 +1222,7 @@
     rows.forEach((g) => addRow(g, '', nAjoa(g.n)));
     addRow(other, 'other', nAjoa(other.n) + ' · ei selitettä tai selite ei ole vakioselite');
     const gap = Math.max(0, total - recorded);
-    if (gap > 0) addRow({ name: 'Kirjaamattomat', km: gap }, 'gap', 'Mittarilla ajettu, mutta ajoa ei ole tallennettu');
+    if (gap >= 0.5) addRow({ name: 'Kirjaamattomat', km: gap }, 'gap', 'Mittarilla ajettu, mutta ajoa ei ole tallennettu');
 
     renderTrends();
   }
@@ -1211,7 +1295,15 @@
   }
 
   function renderTrends() {
-    const { days, first, last } = dailyData();
+    const dd = dailyData();
+    const days = dd.days;
+    let first = dd.first, last = dd.last;
+    const R = periodRange();
+    if (R && first) {
+      if (R.a > first) first = R.a;
+      if (R.b < last) last = R.b;
+      if (first > last) first = last = null;
+    }
     const tiles = $('avgTiles');
     tiles.innerHTML = '';
     $('legend1').innerHTML = legendHtml();
@@ -1219,7 +1311,7 @@
     const wdBox = $('weekdayList'), mBox = $('monthList');
     wdBox.innerHTML = ''; mBox.innerHTML = '';
     if (!first) {
-      $('avgBase').textContent = 'Ei vielä päättyneitä ajoja.';
+      $('avgBase').textContent = R ? 'Ei ajoja valitulla jaksolla.' : 'Ei vielä päättyneitä ajoja.';
       wdBox.innerHTML = mBox.innerHTML = '<div class="empty">Ei tietoja.</div>';
       return;
     }
@@ -1262,8 +1354,7 @@
       tile('', perDay(totals.none), 'Ei merkitty / päivä');
       tile('', perDay(totals.gap), 'Kirjaamaton / päivä');
     }
-    $('avgBase').textContent = 'Jakso ' + first.getDate() + '.' + (first.getMonth() + 1) + '.' + first.getFullYear() +
-      ' – ' + last.getDate() + '.' + (last.getMonth() + 1) + '.' + last.getFullYear() + ' (' + nDays + ' pv, ' +
+    $('avgBase').textContent = 'Jakso ' + fmtD(first) + ' – ' + fmtD(last) + ' (' + nDays + ' pv, ' +
       fmt(Math.round(sum(totals))) + ' km). Monen päivän ajot ja kirjaamattomat välit on jaettu tasan aikavälin päiville.';
 
     // Viikonpäivät: keskiarvo per kyseinen viikonpäivä
