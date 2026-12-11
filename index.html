@@ -253,6 +253,12 @@
         <input type="date" id="pTo" aria-label="Asti">
       </div>
       <div class="hint" id="pInfo"></div>
+      <label class="lbl">Kuljettaja</label>
+      <div class="seg periodseg" id="pDriver">
+        <button data-v="" aria-pressed="true">Kaikki</button>
+        <button data-v="Pia" aria-pressed="false">Pia</button>
+        <button data-v="Timppa" aria-pressed="false">Timppa</button>
+      </div>
     </section>
 
     <section class="card">
@@ -1120,8 +1126,11 @@
   // ---------- Tilastojen aikaväli ----------
   const PERIOD_KEY = 'ajopaivakirja:statsPeriod';
   const period = (() => {
-    try { const p = JSON.parse(localStorage.getItem(PERIOD_KEY)); if (p && typeof p === 'object') return { mode: String(p.mode || ''), from: String(p.from || ''), to: String(p.to || '') }; } catch (e) {}
-    return { mode: '', from: '', to: '' };
+    try {
+      const p = JSON.parse(localStorage.getItem(PERIOD_KEY));
+      if (p && typeof p === 'object') return { mode: String(p.mode || ''), from: String(p.from || ''), to: String(p.to || ''), driver: p.driver === 'Pia' || p.driver === 'Timppa' ? p.driver : '' };
+    } catch (e) {}
+    return { mode: '', from: '', to: '', driver: '' };
   })();
   const parseYmd = (s) => { const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s || ''); return m ? new Date(+m[1], +m[2] - 1, +m[3]) : null; };
   const fmtD = (d) => d.getDate() + '.' + (d.getMonth() + 1) + '.' + d.getFullYear();
@@ -1157,6 +1166,7 @@
   function savePeriod() { try { localStorage.setItem(PERIOD_KEY, JSON.stringify(period)); } catch (e) {} }
   function updatePeriodUi() {
     setSeg($('pMode'), period.mode);
+    setSeg($('pDriver'), period.driver);
     $('pRangeRow').hidden = period.mode !== 'range';
     $('pFrom').value = period.from; $('pTo').value = period.to;
     const R = periodRange();
@@ -1172,6 +1182,10 @@
     }
     savePeriod(); updatePeriodUi(); renderStats();
   }));
+  $('pDriver').querySelectorAll('button').forEach((b) => b.addEventListener('click', () => {
+    period.driver = b.dataset.v;
+    savePeriod(); updatePeriodUi(); renderStats();
+  }));
   $('pFrom').addEventListener('change', () => { period.from = $('pFrom').value; savePeriod(); updatePeriodUi(); renderStats(); });
   $('pTo').addEventListener('change', () => { period.to = $('pTo').value; savePeriod(); updatePeriodUi(); renderStats(); });
 
@@ -1183,8 +1197,10 @@
     const groups = new Map(db.presets.map((p) => [presetKey(p), { name: p, km: 0, n: 0 }]));
     const other = { name: 'Muut ajot', km: 0, n: 0 };
     let recorded = 0;
+    const D = period.driver;
     db.trips.forEach((t) => {
       if (t.end == null) return;
+      if (D && t.driver !== D) return;
       const f = inPeriod(t.startedAt, t.endedAt, R);
       if (!(f > 0)) return;
       const km = (t.end - t.start) * f;
@@ -1194,14 +1210,16 @@
     });
     const rows = [...groups.values()].sort((a, b) => b.km - a.km || a.name.localeCompare(b.name, 'fi'));
     // Kokonaisajo: koko ajalta mittarista, jaksolle tallennetut + kirjaamattomat välit
-    const total = R
+    // Kuljettajarajauksella pohjana vain kuljettajan omat tallennetut ajot
+    const total = D ? recorded : R
       ? recorded + gaps().reduce((s, g) => s + (g.end - g.start) * inPeriod(g.from, g.to, R), 0)
       : stats().total;
 
     const box = $('statsList');
     box.innerHTML = '';
     $('statsBase').textContent = !(total > 0)
-      ? (R ? 'Ei ajoja valitulla jaksolla.' : 'Ei vielä tarpeeksi lukemia tilastoihin.')
+      ? (D ? 'Ei kuljettajan ' + D + ' ajoja' + (R ? ' valitulla jaksolla.' : '.') : R ? 'Ei ajoja valitulla jaksolla.' : 'Ei vielä tarpeeksi lukemia tilastoihin.')
+      : D ? 'Prosentit kuljettajan ' + D + ' ajoista ' + fmt(Math.round(total)) + ' km' + (R ? ' valitulla jaksolla.' : '.')
       : R ? 'Prosentit jakson ajosta ' + fmt(Math.round(total)) + ' km (tallennetut ajot + kirjaamattomat välit).'
         : 'Prosentit kokonaisajosta ' + fmt(total) + ' km (mittarin ensimmäinen ja viimeinen lukema).';
 
@@ -1222,7 +1240,7 @@
     rows.forEach((g) => addRow(g, '', nAjoa(g.n)));
     addRow(other, 'other', nAjoa(other.n) + ' · ei selitettä tai selite ei ole vakioselite');
     const gap = Math.max(0, total - recorded);
-    if (gap >= 0.5) addRow({ name: 'Kirjaamattomat', km: gap }, 'gap', 'Mittarilla ajettu, mutta ajoa ei ole tallennettu');
+    if (!D && gap >= 0.5) addRow({ name: 'Kirjaamattomat', km: gap }, 'gap', 'Mittarilla ajettu, mutta ajoa ei ole tallennettu');
 
     renderTrends();
   }
@@ -1240,6 +1258,8 @@
   const dayKey = (d) => d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate();
   const nextDay = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1);
   const emptyCats = () => ({ Pia: 0, Timppa: 0, none: 0, gap: 0 });
+  // Tilastojen kuljettajarajaus: vain valitun kuljettajan sarja
+  const catsOn = () => (period.driver ? CATS.filter((c) => c.k === period.driver) : CATS);
 
   // Jakaa ajon kilometrit tasan ajon aikaikkunan kalenteripäiville
   function dailyData() {
@@ -1270,7 +1290,7 @@
   }
 
   function legendHtml() {
-    return CATS.map((c) => '<span><i class="c-' + c.k + '"></i>' + c.name + '</span>').join('');
+    return catsOn().map((c) => '<span><i class="c-' + c.k + '"></i>' + c.name + '</span>').join('');
   }
   const fmt1 = (n) => n.toLocaleString('fi-FI', { maximumFractionDigits: n < 10 ? 1 : 0 });
 
@@ -1279,7 +1299,7 @@
     row.className = 'trow' + (cls ? ' ' + cls : '');
     const lab = document.createElement('div'); lab.className = 'lab'; lab.textContent = label;
     const stack = document.createElement('div'); stack.className = 'stack';
-    CATS.forEach((c) => {
+    catsOn().forEach((c) => {
       if (!(cats[c.k] > 0) || !(max > 0)) return;
       const seg = document.createElement('div');
       seg.className = 'c-' + c.k;
@@ -1320,22 +1340,23 @@
     const totals = emptyCats();
     const wd = WD.map(() => ({ n: 0, cats: emptyCats() }));
     const months = new Map();
-    let nDays = 0;
+    let nDays = 0, driveDays = 0;
     for (let d = first; d <= last; d = nextDay(d)) {
       nDays++;
       const rec = days.get(dayKey(d)) || emptyCats();
+      if (period.driver && rec[period.driver] > 0) driveDays++;
       const w = (d.getDay() + 6) % 7; // ma = 0
       const mk = d.getFullYear() * 100 + d.getMonth();
       if (!months.has(mk)) months.set(mk, { y: d.getFullYear(), m: d.getMonth(), n: 0, cats: emptyCats() });
       const mo = months.get(mk);
       wd[w].n++; mo.n++;
-      CATS.forEach((c) => {
+      catsOn().forEach((c) => {
         totals[c.k] += rec[c.k] || 0;
         wd[w].cats[c.k] += rec[c.k] || 0;
         mo.cats[c.k] += rec[c.k] || 0;
       });
     }
-    const sum = (cats) => CATS.reduce((s, c) => s + cats[c.k], 0);
+    const sum = (cats) => catsOn().reduce((s, c) => s + cats[c.k], 0);
 
     // Keskiarvot päivässä
     function tile(cls, v, k) {
@@ -1347,10 +1368,18 @@
       tiles.appendChild(div);
     }
     const perDay = (km) => fmt1(km / nDays) + ' km';
-    tile('all', perDay(sum(totals)), 'Yhteensä / päivä');
-    tile('Pia', perDay(totals.Pia), 'Pia / päivä');
-    tile('Timppa', perDay(totals.Timppa), 'Timppa / päivä');
-    if (totals.none > 0 || totals.gap > 0) {
+    const D = period.driver;
+    if (D) {
+      tile(D, perDay(totals[D]), D + ' / päivä');
+      tile('', fmt(Math.round(totals[D])) + ' km', 'Yhteensä jaksolla');
+      tile('', String(driveDays), 'Ajopäiviä');
+      if (driveDays) tile('', fmt1(totals[D] / driveDays) + ' km', 'Per ajopäivä');
+    } else {
+      tile('all', perDay(sum(totals)), 'Yhteensä / päivä');
+      tile('Pia', perDay(totals.Pia), 'Pia / päivä');
+      tile('Timppa', perDay(totals.Timppa), 'Timppa / päivä');
+    }
+    if (!D && (totals.none > 0 || totals.gap > 0)) {
       tile('', perDay(totals.none), 'Ei merkitty / päivä');
       tile('', perDay(totals.gap), 'Kirjaamaton / päivä');
     }
@@ -1360,7 +1389,7 @@
     // Viikonpäivät: keskiarvo per kyseinen viikonpäivä
     const wdAvg = wd.map((x) => {
       const c = emptyCats();
-      CATS.forEach((k) => { c[k.k] = x.n ? x.cats[k.k] / x.n : 0; });
+      catsOn().forEach((k) => { c[k.k] = x.n ? x.cats[k.k] / x.n : 0; });
       return c;
     });
     const wdMax = Math.max(...wdAvg.map(sum));
